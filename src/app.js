@@ -601,7 +601,8 @@ const bumpApps = (db, date, delta) => db.prepare(`INSERT INTO daily_goals (date,
 
 app.get('/api/jobs', async c => {
   const q = k => c.req.query(k);
-  const limit = Math.min(500, +(q('limit') || 200));
+  // 'all' = every row (the Jobs page); agents keep the 200 default and a 500 cap
+  const limit = q('limit') === 'all' ? -1 : Math.min(500, +(q('limit') || 200));
   // filters exist so an agent can find the row it needs to update without pulling everything
   const where = [], vals = [];
   const st = normStatus(q('status'));

@@ -115,7 +115,7 @@ $('list').innerHTML='<table class="jtable"><thead><tr><th>Date</th><th>Job title
 +(j.url?'<a class="jlink" href="'+esc(j.url)+'" target="_blank" rel="noopener">\u2197 Posting</a>':'')
 +'</span></div></div>').join('');}
 async function load(){
-const j=await api('/api/jobs');
+const j=await api('/api/jobs?limit=all');
 $('todayChip').innerHTML='📨 today: <b class="num">'+j.todayGoal.done+'</b>/'+j.todayGoal.goal;
 JOBS=j.jobs;applyFilter();}
 async function addJob(){
