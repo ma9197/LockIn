@@ -21,6 +21,8 @@ Hosted at **[cslockin.com](https://cslockin.com)**. Sign up, answer the setup wi
 - **Calendar**: an ICS feed of your plan for Google Calendar or Apple Calendar.
 - **Read-only API** for Claude or any assistant, with a built-in field guide so the model reads
   the numbers the way the app counts them.
+- **Claude connector**: a remote MCP server at `/mcp`. Add the address in Claude as a custom connector,
+  sign in, press Allow, and Claude can read (never change) your LeetCode log, jobs and progress.
 - **Your data is yours**: export everything as JSON any time, import it back, delete the account
   and it is gone.
 
@@ -51,7 +53,7 @@ Local development:
 npm run db:migrate:local
 npm run dev                # http://localhost:8787
 npm run check              # parses every module and every rendered page script
-node scripts/isolation-test.mjs http://localhost:8787 fresh   # two throwaway accounts, 33 checks, cleaned up
+node scripts/isolation-test.mjs http://localhost:8787 fresh   # two throwaway accounts, every check, cleaned up
 ```
 
 Optional Worker secrets: `RESEND_API_KEY` and `MAIL_FROM` to enable password-reset email

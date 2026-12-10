@@ -31,11 +31,25 @@ The Worker decides who is calling; the per-user app only checks the role against
 | share | share PIN cookie, `Path=/u/<handle>`, value derived from the user id + PIN hash | `GET /api/share/progress` |
 | agent | `Authorization: Bearer <key>` whose hash matches an `api_keys` row of kind `agent` | `/api/jobs*` |
 | read | Bearer or `?key=` on `GET /api/read/*`, kind `read` | the three read-only endpoints |
+| read (connector) | OAuth access token on `/mcp` only, hash in `oauth_grants`; the Worker makes the feed request itself | the same three endpoints |
 | internal | set by the Worker itself for onboarding, export, import, destroy | `/__internal/*` |
 
 Anything under `/u/` that is not on the allow-list is a 404 in the Worker and never reaches a
 database. A key of one kind on the other kind's paths is a 401. There is no shared table with
 user data, so a missed `WHERE user_id=?` cannot exist.
+
+## The Claude connector
+
+`src/mcp.js` is a stateless MCP server (Streamable HTTP, one JSON-RPC message per POST) and the OAuth
+server it needs, on the same Worker. Three read-only tools map to the three read feeds.
+
+- Sign-in is the normal LockIn login plus one Allow page. No API key is involved: the Worker calls
+  the Durable Object with the role `read`, so a tool can reach nothing the read key cannot.
+- Codes are single use and last 5 minutes, PKCE S256 is required, access tokens last an hour, refresh
+  tokens rotate and a replayed one ends the connection. Central D1 stores hashes only.
+- The only return addresses accepted are Claude's callback and a loopback port for Claude Code, so
+  registration stores nothing and every client shares one id.
+- A password change, a reset, account deletion and Settings > Integrations > Disconnect all end it.
 
 ## Per-user database
 

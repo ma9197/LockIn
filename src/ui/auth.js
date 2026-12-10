@@ -45,16 +45,38 @@ export const signupPage = () => wrap('LockIn · Create account', `
   <p class="alt">Already have one? <a href="/login">Sign in</a></p>
 </div>`, `<script>${postForm('/api/auth/signup', ['email', 'password', 'password2'], "if(b.password.length<10){$('err').textContent='Password needs 10 or more characters.';$('password').focus();return;}if(b.password!==b.password2){$('err').textContent='The two passwords do not match.';$('password2').focus();return;}")}</script>`);
 
-export const loginPage = () => wrap('LockIn · Sign in', `
+const escAttr = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+
+export const loginPage = (next = '') => wrap('LockIn · Sign in', `
 <div class="card">
   <h1>Welcome back</h1>
-  <p class="lead">Sign in to pick up the grind where you left it.</p>
+  <p class="lead">${next ? 'Sign in to connect Claude to your LockIn.' : 'Sign in to pick up the grind where you left it.'}</p>
+  <input type="hidden" id="next" value="${escAttr(next)}">
   <div class="fg"><label class="fld" for="email">Email</label><input id="email" type="email" autocomplete="email" inputmode="email" autofocus placeholder="you@school.edu"></div>
   ${pw('password', 'Password', 'current-password', '')}
   ${err}
   <button class="pri" id="btn" onclick="go()">Sign in</button>
   <p class="alt">New here? <a href="/signup">Create an account</a> · <a href="/forgot">Forgot password?</a></p>
-</div>`, `<script>${postForm('/api/auth/login', ['email', 'password'])}</script>`);
+</div>`, `<script>${postForm('/api/auth/login', ['email', 'password', 'next'])}</script>`);
+
+// The question Claude's connector asks once. A plain form: the decision is the button that was pressed.
+export const consentPage = (q, email, host) => wrap('LockIn · Connect Claude', `
+<form class="card" method="post" action="/oauth/authorize">
+  <h1>Connect Claude?</h1>
+  <p class="lead">Claude will be able to <b>read</b> your LeetCode log, your job applications and your progress.</p>
+  <p class="lead">It cannot add, change or delete anything, and it never sees your problem notes.</p>
+  <p class="hint">Signed in as <b>${escAttr(email)}</b>. You go back to <b>${escAttr(host)}</b>${host === 'claude.ai' || host === 'claude.com' ? '' : ' (Claude Code on this computer)'}. Disconnect any time in Settings, Integrations.</p>
+  ${Object.entries(q).map(([k, v]) => `<input type="hidden" name="${k}" value="${escAttr(v)}">`).join('')}
+  <button class="pri" name="decision" value="allow">Allow</button>
+  <button class="ghost" name="decision" value="deny" style="width:100%;margin-top:12px">Cancel</button>
+</form>`, '');
+
+export const connectorErrorPage = msg => wrap('LockIn · Connect Claude', `
+<div class="card">
+  <h1>Could not connect</h1>
+  <p class="lead">${escAttr(msg)}</p>
+  <p class="alt"><a href="/">Back to LockIn</a></p>
+</div>`, '');
 
 // Opened as the second tab of the one-time pop-up check. If the user can read this, pop-ups are allowed.
 export const popupCheckPage = () => wrap('LockIn · Pop-ups allowed', `

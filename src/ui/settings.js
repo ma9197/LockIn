@@ -262,6 +262,12 @@ ${sec('api', 'Agent API · job tracker', 'An AI agent (or any script) gets full 
   <div class="fg"><label class="fld" for="agentSnip">Instruction for your agent (paste into its CLAUDE.md)</label><textarea id="agentSnip" class="snip" readonly rows="14"></textarea></div>
   <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button class="sm" onclick="navigator.clipboard.writeText($('agentSnip').value);toast('Snippet copied')">Copy snippet</button><span class="grow"></span><button class="rose sm" onclick="regenKey()">Regenerate key</button></div>
 </div>`)}
+${sec('connector', 'Claude connector', 'Lets Claude read your LeetCode log, your job applications and your progress in any chat. <b>Read only</b>, and there is no key to copy: you sign in here once and press Allow.', `
+<div class="card">
+  ${kv('mcpUrl', 'Server address')}
+  <div class="hint">In Claude, add a custom connector, paste this address and choose <b>Automatic registration</b> if it asks for an OAuth client.</div>
+  <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><span class="hint grow" id="mcpState" style="margin:0"></span><button class="rose sm" id="mcpOff" onclick="mcpDisconnect()" style="display:none">Disconnect Claude</button></div>
+</div>`)}
 ${sec('read', 'Read-only API · for Claude', 'Lets Claude read your LeetCode log, your job applications and your progress. <b>Read only</b>: this key cannot add, change or delete anything, and it never returns your problem notes. Works in Claude Code and in claude.ai chat.', `
 <div class="card">
   <div class="hint" style="margin:0 0 4px">The URLs below contain the key, so treat one like a password. Anyone holding it can read every job row and your whole LeetCode history. Regenerate below if one ever gets loose.</div>
@@ -314,7 +320,7 @@ ${sec('account', 'Account', '', `
     <div class="acr acr-end"><a class="btnlink" href="/api/export">Download export</a></div>
   </div>
   <div class="acrow">
-    <div class="acl"><span class="tile">🔒</span><div><b>Change password</b><p>Choose a strong password to keep your account secure. Every other signed-in device is signed out.</p></div></div>
+    <div class="acl"><span class="tile">🔒</span><div><b>Change password</b><p>Choose a strong password to keep your account secure. Every other signed-in device is signed out, and Claude has to be connected again.</p></div></div>
     <div class="acr"><div class="fgrid"><div><label class="fld" for="p-cur">Current password</label><div class="pwwrap"><input id="p-cur" type="password" autocomplete="current-password" placeholder="Enter current password"><button type="button" data-eye="p-cur" aria-label="show password">Show</button></div></div>
       <div><label class="fld" for="p-new">New password</label><div class="pwwrap"><input id="p-new" type="password" autocomplete="new-password" placeholder="At least 10 characters" oninput="pwMeter(this.value)"><button type="button" data-eye="p-new" aria-label="show password">Show</button></div><div class="meter" id="pwMeter"><i></i><i></i><i></i><i></i><span>Use 10+ characters</span></div></div></div>
       <button class="pri sm" style="margin-top:16px" onclick="changePw()">Update password ›</button></div>
@@ -449,6 +455,7 @@ $('shareOffBtn').style.display=SHR.isOn?'':'none';
 $('icsUrl').value=S.icsUrl;
 $('jobsEp').value=S.jobsEndpoint;$('apiKey').value=S.apiKey;
 $('readKey').value=S.readKey;
+api('/api/connector').then(renderMcp).catch(()=>{});
 $('readLc').value=S.readEndpoints.leetcode;$('readJb').value=S.readEndpoints.jobs;$('readPr').value=S.readEndpoints.progress;
 renderSnips();
 const u=S.user||{};
@@ -664,6 +671,10 @@ const j=await api('/api/ics/regen',{});$('icsUrl').value=j.icsUrl;toast('New lin
 async function regenKey(){
 if(!confirm('Old key stops working. Update your agent after. Continue?'))return;
 await api('/api/apikey/regen',{});toast('New key generated');refreshStatic();}
+function renderMcp(m){$('mcpUrl').value=m.url;$('mcpOff').style.display=m.connections?'':'none';
+$('mcpState').innerHTML=m.connections?'<span style="color:var(--mint)">\\u25cf Connected</span> since '+m.since.slice(0,10)+(m.connections>1?' \\u00b7 '+m.connections+' connections':''):'\\u25cb Not connected yet.';}
+async function mcpDisconnect(){if(!confirm('Claude stops reading your data straight away. You can connect again later. Continue?'))return;
+try{renderMcp(await api('/api/connector',{method:'DELETE'}));toast('Claude disconnected');}catch(e){toast(String(e))}}
 async function regenReadKey(){
 if(!confirm('The three read URLs stop working straight away and you will need to paste the new ones into Claude. Your job tracker agent key is not affected. Continue?'))return;
 await api('/api/readkey/regen',{});toast('New read key generated');refreshStatic();}

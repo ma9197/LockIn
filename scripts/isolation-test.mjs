@@ -129,6 +129,85 @@ ok((await req('/api/overlay/pair', { method: 'POST', headers: J, body: JSON.stri
 await req('/api/overlay/key', { method: 'DELETE', headers: { ...J, Cookie: A.cookie } });
 ok((await req('/api/overlay/state', { headers: bearer(pairR.token) })).status === 401, 'unpaired overlay token -> 401');
 
+// 6c. Claude connector: sign-in, consent, tokens, and the three tools
+{
+  const cb = 'https://claude.ai/api/mcp/auth_callback';
+  const b64 = b => Buffer.from(b).toString('base64url');
+  const s256 = async v => b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v)));
+  const form = o => ({ method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o) });
+  const mcp = (token, body, extra = {}) => req('/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(token ? bearer(token) : {}), ...extra }, body: JSON.stringify(body) });
+  const call = async (token, name, args = {}) => (await (await mcp(token, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })).json()).result;
+  const refused = async (p, label, want = 400) => { const r = await p; ok(r.status === want, label, String(r.status)); };
+
+  const un = await req('/mcp', { method: 'POST', headers: J, body: '{}' });
+  ok(un.status === 401 && /resource_metadata="/.test(un.headers.get('www-authenticate') || ''), 'mcp without a token -> 401 with metadata link');
+  ok((await mcp(null, {}, { Cookie: A.cookie })).status === 401, 'a session cookie does not open /mcp');
+  ok((await mcp(A.readKey, {})).status === 401, 'the read key does not open /mcp');
+  const prm = await (await req('/.well-known/oauth-protected-resource/mcp')).json();
+  ok(prm.resource.endsWith('/mcp') && prm.authorization_servers.length === 1, 'resource metadata');
+  const reg = async uri => req('/oauth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_name: 't', redirect_uris: [uri] }) });
+  for (const bad of ['https://evil.example/cb', 'https://claude.ai.evil.example/api/mcp/auth_callback', 'https://localhost@evil.example/', 'javascript:alert(1)']) await refused(reg(bad), 'register refuses ' + bad);
+  const client = await (await reg(cb)).json();
+  ok(!!client.client_id && (await reg('http://localhost:3118/callback')).status === 201, 'register accepts Claude and Claude Code');
+
+  const authQ = async (verifier, over = {}) => ({ response_type: 'code', client_id: client.client_id, redirect_uri: cb, code_challenge: await s256(verifier), code_challenge_method: 'S256', state: 's"<1', resource: prm.resource, ...over });
+  const consent = async (cookie, q, decision = 'allow', origin = base) => req('/oauth/authorize', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: origin, Cookie: cookie }, body: new URLSearchParams({ ...q, decision }) });
+  const v = b64(crypto.getRandomValues(new Uint8Array(32))), q = await authQ(v);
+  const anon = await req('/oauth/authorize?' + new URLSearchParams(q));
+  const loc = anon.headers.get('location') || '';
+  ok(anon.status === 302 && loc.includes('/login?next='), 'authorize without a session -> login');
+  const nextOf = async (email, password, next) => (await (await req('/api/auth/login', { method: 'POST', headers: J, body: JSON.stringify({ email, password, next }) })).json()).next;
+  ok((await nextOf(A.email, pwA, '/oauth/authorize?x=1')) === '/oauth/authorize?x=1', 'login returns to the consent page');
+  ok((await nextOf(A.email, pwA, '//evil.example/oauth/authorize?')) === '/', 'login next is not an open redirect');
+  const page = await req('/oauth/authorize?' + new URLSearchParams(q), { headers: { Cookie: A.cookie } });
+  const html = await page.text();
+  ok(page.status === 200 && html.includes('Connect Claude?') && !html.includes('s"<1'), 'consent page renders, state is escaped');
+  await refused(req('/oauth/authorize?' + new URLSearchParams({ ...q, redirect_uri: 'https://evil.example/' }), { headers: { Cookie: A.cookie } }), 'authorize never redirects to an unknown address');
+  await refused(consent(A.cookie, q, 'allow', 'https://evil.example'), 'cross-site consent refused', 403);
+  ok(((await consent(A.cookie, q, 'deny')).headers.get('location') || '').includes('error=access_denied'), 'cancel -> access_denied');
+  ok(((await consent(A.cookie, { ...q, code_challenge_method: 'plain' })).headers.get('location') || '').includes('error=invalid_request'), 'PKCE S256 is required');
+
+  const codeFor = async (cookie, query) => { const u = new URL((await consent(cookie, query)).headers.get('location')); return { code: u.searchParams.get('code'), state: u.searchParams.get('state') }; };
+  const swap = (code, verifier, over = {}) => req('/oauth/token', form({ grant_type: 'authorization_code', client_id: client.client_id, code, redirect_uri: cb, code_verifier: verifier, ...over }));
+  await refused(swap((await codeFor(A.cookie, q)).code, b64(crypto.getRandomValues(new Uint8Array(32)))), 'wrong PKCE verifier refused');
+  await refused(swap((await codeFor(A.cookie, q)).code, v, { redirect_uri: 'http://localhost:1/cb' }), 'wrong redirect_uri refused');
+  const got = await codeFor(A.cookie, q);
+  ok(got.state === 's"<1', 'state comes back unchanged');
+  const tA = await (await swap(got.code, v)).json();
+  ok(!!tA.access_token && !!tA.refresh_token, 'code -> tokens');
+  await refused(swap(got.code, v), 'a code works once');
+  const tB = await (await swap((await codeFor(B.cookie, q)).code, v)).json();
+
+  const init = await (await mcp(tA.access_token, { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } })).json();
+  ok(init.result.protocolVersion === '2025-06-18' && !!init.result.capabilities.tools, 'initialize');
+  ok((await mcp(tA.access_token, { jsonrpc: '2.0', method: 'notifications/initialized' })).status === 202, 'notification -> 202');
+  const tools = (await (await mcp(tA.access_token, { jsonrpc: '2.0', id: 2, method: 'tools/list' })).json()).result.tools;
+  ok(tools.length === 3 && tools.every(t => t.annotations.readOnlyHint && t.title), 'three read-only tools', tools.map(t => t.name).join(' '));
+  for (const [name, path] of [['get_leetcode', 'leetcode'], ['get_job_applications', 'jobs'], ['get_progress', 'progress']]) {
+    const r = await call(tA.access_token, name), d = JSON.parse(r.content[0].text);
+    const feed = await (await req('/api/read/' + path, { headers: bearer(A.readKey) })).json();
+    ok(d.total === feed.total && (d.shortened || JSON.stringify(d.stats) === JSON.stringify(feed.stats)), name + ' matches the read API', 'total ' + d.total + ', ' + r.content[0].text.length + ' chars');
+    ok(!r.content[0].text.includes(A.readKey) && !r.content[0].text.includes(A.apiKey), name + ' leaks no key');
+  }
+  const jA = JSON.parse((await call(tA.access_token, 'get_job_applications')).content[0].text).rows.map(r => r.company);
+  const jB = JSON.parse((await call(tB.access_token, 'get_job_applications')).content[0].text).rows.map(r => r.company);
+  ok(!jA.some(x => jB.includes(x)), 'connector rows do not overlap between A and B', jA.length + ' vs ' + jB.length);
+  ok((await call(tA.access_token, 'get_job_applications', { limit: 'abc' })).isError && (await call(tA.access_token, 'get_leetcode', { key: 'x' })).isError, 'bad arguments come back as tool errors');
+  ok(JSON.parse((await call(tA.access_token, 'get_job_applications', { q: 'no-such-company-xyz' })).content[0].text).total === 0, 'job filters reach the feed');
+  for (const p of ['/api/jobs', '/api/day', '/api/read/jobs']) await refused(req(p, { headers: bearer(tA.access_token) }), 'connector token on ' + p + ' -> 401', 401);
+
+  const refresh = t => req('/oauth/token', form({ grant_type: 'refresh_token', client_id: client.client_id, refresh_token: t }));
+  const t2 = await (await refresh(tA.refresh_token)).json();
+  ok(!!t2.access_token && (await mcp(t2.access_token, { jsonrpc: '2.0', id: 3, method: 'ping' })).status === 200, 'refresh gives a working token');
+  ok((await mcp(tA.access_token, { jsonrpc: '2.0', id: 3, method: 'ping' })).status === 401, 'the old access token stops');
+  const replay = await refresh(tA.refresh_token);
+  ok(replay.status === 400 && (await replay.json()).error === 'invalid_grant', 'a used refresh token -> invalid_grant');
+  const off = await (await req('/api/connector', { method: 'DELETE', headers: { ...J, Cookie: A.cookie } })).json();
+  ok(off.connections === 0 && (await mcp(t2.access_token, {})).status === 401, 'Disconnect in Settings stops Claude');
+  ok((await refresh(t2.refresh_token)).status === 400, 'and its refresh token');
+  ok((await mcp(tB.access_token, { jsonrpc: '2.0', id: 3, method: 'ping' })).status === 200, 'B stays connected');
+}
+
 // 7. sessions
 ok((await req('/api/day', { headers: { Cookie: 'lockin_sess=' + '0'.repeat(64) } })).status === 401, 'forged session cookie -> 401');
 ok((await req('/u/nobody-here/share')).status === 404, 'unknown handle -> 404');

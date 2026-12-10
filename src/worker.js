@@ -10,6 +10,7 @@ import { onboardPage } from './ui/onboard.js';
 import { sha256hex } from './helpers.js';
 import { ICON_512, ICON_192, ICON_180 } from './icons.js';
 import { sendMail } from './mailer.js';
+import { mountMcp } from './mcp.js';
 import {
   normEmail, validEmail, newPasswordHash, verifyPassword, randomHex,
   createSession, sessionUser, destroySession, destroyAllSessions, sessionCookie, clearSessionCookie,
@@ -80,7 +81,12 @@ app.get('/healthz', async c => {
 
 // ---------- auth pages ----------
 app.get('/signup', async c => (await sessionUser(c.env.CENTRAL, c.req.raw)) ? c.redirect('/') : c.html(signupPage()));
-app.get('/login', async c => (await sessionUser(c.env.CENTRAL, c.req.raw)) ? c.redirect('/') : c.html(loginPage()));
+// ?next= is honoured for one destination only, the Claude consent page, so it can never be an open redirect
+const safeNext = v => /^\/oauth\/authorize\?/.test(String(v || '')) ? String(v) : '';
+app.get('/login', async c => {
+  const next = safeNext(c.req.query('next'));
+  return (await sessionUser(c.env.CENTRAL, c.req.raw)) ? c.redirect(next || '/') : c.html(loginPage(next));
+});
 
 // ---------- auth API ----------
 app.post('/api/auth/signup', async c => {
@@ -121,7 +127,7 @@ app.post('/api/auth/login', async c => {
   await db.prepare("DELETE FROM login_gate WHERE until IS NOT NULL AND until < datetime('now', '-1 day')").run();
   const tok = await createSession(db, u.id);
   c.header('Set-Cookie', sessionCookie(tok));
-  return json(c, { ok: true, next: u.onboarded ? '/' : '/welcome' });
+  return json(c, { ok: true, next: u.onboarded ? (safeNext(b.next) || '/') : '/welcome' });
 });
 
 app.post('/api/auth/logout', async c => {
@@ -295,7 +301,7 @@ app.post('/api/auth/delete', async c => {
   const b = await c.req.json().catch(() => ({}));
   if (!(await verifyPassword(String(b.password || ''), u))) return json(c, { error: 'password is wrong' }, 401);
   const db = c.env.CENTRAL;
-  await db.prepare('DELETE FROM sessions WHERE user_id=?').bind(u.id).run();
+  await destroyAllSessions(db, u.id);
   await db.prepare('DELETE FROM api_keys WHERE user_id=?').bind(u.id).run();
   await db.prepare('DELETE FROM users WHERE id=?').bind(u.id).run();
   await userStub(c.env, u.id).fetch(internalReq(c, u.id, '/__internal/destroy', 'POST', {}));
@@ -360,7 +366,7 @@ app.post('/admin/delete', async c => {
   const db = c.env.CENTRAL;
   const u = await db.prepare('SELECT id, email, handle FROM users WHERE email=?').bind(normEmail(b.email)).first();
   if (!u) return json(c, { error: 'no account with that email' }, 404);
-  await db.prepare('DELETE FROM sessions WHERE user_id=?').bind(u.id).run();
+  await destroyAllSessions(db, u.id);
   await db.prepare('DELETE FROM api_keys WHERE user_id=?').bind(u.id).run();
   await db.prepare('DELETE FROM users WHERE id=?').bind(u.id).run();
   await userStub(c.env, u.id).fetch(internalReq(c, u.id, '/__internal/destroy', 'POST', {}));
@@ -383,6 +389,9 @@ app.all('/u/:handle/*', async c => {
   h.set('X-Robots-Tag', 'noindex, nofollow');
   return new Response(r.body, { status: r.status, headers: h });
 });
+
+// ---------- Claude connector: /mcp, /oauth/*, /.well-known/oauth-* ----------
+mountMcp(app, userStub);
 
 // ---------- everything else belongs to the signed-in user ----------
 app.all('*', async c => {

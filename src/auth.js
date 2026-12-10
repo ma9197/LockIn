@@ -74,7 +74,10 @@ export async function destroySession(db, req) {
   await db.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha256hex('sess:' + tok)).run();
 }
 
-export const destroyAllSessions = (db, userId) => db.prepare('DELETE FROM sessions WHERE user_id=?').bind(userId).run();
+// Everything that came from signing in: browser sessions and Claude connections. Used on a password
+// change, a reset and account deletion.
+export const destroyAllSessions = (db, userId) => db.batch(['sessions', 'oauth_codes', 'oauth_grants']
+  .map(t => db.prepare('DELETE FROM ' + t + ' WHERE user_id=?').bind(userId)));
 
 export const sessionCookie = token => `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
 export const clearSessionCookie = () => `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
