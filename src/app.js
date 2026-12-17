@@ -105,7 +105,7 @@ app.use('/api/*', async (c, next) => {
     c.set('cfg', await loadCfg(c.env.DB));
     const m = c.req.method;
     const allowed = (m === 'GET' && /^\/api\/(read\/(leetcode|jobs|progress)|tasks)$/.test(path))
-      || (m === 'POST' && (path === '/api/task' || path === '/api/lc'))
+      || (m === 'POST' && (path === '/api/task' || path === '/api/lc' || path === '/api/lc/rename'))
       || (['PATCH', 'DELETE'].includes(m) && /^\/api\/task\/\d+$/.test(path))
       || (m === 'DELETE' && /^\/api\/lc\/\d+$/.test(path));
     if (allowed) { if (path.startsWith('/api/read/')) c.set('viaRead', true); return next(); }
@@ -525,11 +525,11 @@ app.post('/api/lc/rename', async c => {
       const arrays = [...parse(tgtNote.arrays), ...parse(srcNote.arrays)];
       await db.prepare("UPDATE lc_notes SET blocks=?, arrays=?, updated_at=datetime('now') WHERE name_key=?")
         .bind(JSON.stringify(blocks).slice(0, 200000), JSON.stringify(arrays).slice(0, 200000), toKey).run();
+      await db.prepare('DELETE FROM lc_notes WHERE name_key=?').bind(fromKey).run();
     } else {
-      await db.prepare("INSERT INTO lc_notes (name_key,name,blocks,arrays,updated_at) VALUES (?,?,?,?,datetime('now'))")
-        .bind(toKey, name, srcNote.blocks, srcNote.arrays).run();
+      // a plain rename moves the note in place, so its last-edited time stays true
+      await db.prepare('UPDATE lc_notes SET name_key=?, name=? WHERE name_key=?').bind(toKey, name, fromKey).run();
     }
-    await db.prepare('DELETE FROM lc_notes WHERE name_key=?').bind(fromKey).run();
   } else if (tgtNote && tgtNote.name !== name) {
     await db.prepare('UPDATE lc_notes SET name=? WHERE name_key=?').bind(name, toKey).run();
   }

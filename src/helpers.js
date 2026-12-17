@@ -27,6 +27,14 @@ export async function canonName(db, raw) {
   if (ex && ex.name) return { name: ex.name, key: ex.name.toLowerCase(), matched: true };
   const nt = await db.prepare("SELECT name FROM lc_notes WHERE name_key=?").bind(name.toLowerCase()).first();
   if (nt && nt.name) return { name: nt.name, key: name.toLowerCase(), matched: true };
+  // "Two Sum" and "1 Two Sum" are one problem: match on the title without its LeetCode number,
+  // but only when exactly one stored problem fits and the numbers do not disagree
+  const [, num, bare] = name.toLowerCase().match(/^(?:(\d+)\s+)?(.*)$/);
+  const tail = (await db.prepare(`SELECT DISTINCT TRIM(name) name FROM lc_solves WHERE substr(LOWER(TRIM(name)), -length(?1)) = ?1
+    UNION SELECT name FROM lc_notes WHERE substr(name_key, -length(?1)) = ?1`).bind(bare).all()).results
+    .filter(r => { const m = r.name.toLowerCase().match(/^(?:(\d+)\s+)?(.*)$/); return m[2] === bare && (!num || !m[1] || m[1] === num); });
+  const keys = [...new Set(tail.map(r => r.name.toLowerCase()))];
+  if (keys.length === 1) return { name: tail[0].name, key: keys[0], matched: true };
   return { name, key: name.toLowerCase(), matched: false };
 }
 

@@ -183,7 +183,7 @@ ok((await req('/api/overlay/state', { headers: bearer(pairR.token) })).status ==
   ok((await mcp(tA.access_token, { jsonrpc: '2.0', method: 'notifications/initialized' })).status === 202, 'notification -> 202');
   const tools = (await (await mcp(tA.access_token, { jsonrpc: '2.0', id: 2, method: 'tools/list' })).json()).result.tools;
   const ro = tools.filter(t => t.annotations.readOnlyHint).map(t => t.name).sort().join(' ');
-  ok(tools.length === 9 && tools.every(t => t.title) && ro === 'get_job_applications get_leetcode get_progress get_tasks', 'nine tools, four read-only', ro);
+  ok(tools.length === 10 && tools.every(t => t.title) && ro === 'get_job_applications get_leetcode get_progress get_tasks', 'ten tools, four read-only', ro);
   ok(tools.filter(t => t.annotations.destructiveHint).map(t => t.name).sort().join(' ') === 'delete_leetcode_try delete_task', 'deletes are marked destructive');
   const J1 = r => JSON.parse(r.content[0].text);
   // tasks: add, list, edit, complete, delete
@@ -207,6 +207,16 @@ ok((await req('/api/overlay/state', { headers: bearer(pairR.token) })).status ==
   ok((await call(tA.access_token, 'log_leetcode_try', { name: 'x', difficulty: 'easy', minutes: 5, outcome: 'solved', date: '2999-01-01' })).isError, 'future try refused');
   ok((await call(tA.access_token, 'log_leetcode_try', { name: 'x', difficulty: 'easy', minutes: 5 })).isError, 'outcome is required');
   ok(J1(await call(tB.access_token, 'delete_leetcode_try', { id: lg.id })).deleted === false, 'B cannot delete A try');
+  // rename keeps the attempt, and the number-less name still finds the problem afterwards
+  const rn = J1(await call(tA.access_token, 'rename_problem', { from: 'CLAUDE TEST PROBLEM', to: '999 Claude Test Problem' }));
+  ok(rn.ok && rn.moved === 1 && !rn.merged, 'rename_problem renames in place');
+  const row = J1(await call(tA.access_token, 'get_leetcode', {})).rows.find(r => r.id === lg.id);
+  ok(row && row.name === '999 Claude Test Problem' && row.minutes === 25 && row.finished === 2, 'renamed attempt keeps id, minutes and outcome');
+  const lg2 = J1(await call(tA.access_token, 'log_leetcode_try', { name: 'claude test problem', difficulty: 'medium', minutes: 9, outcome: 'solved' }));
+  ok(lg2.matched && lg2.name === '999 Claude Test Problem' && lg2.tries === 2, '"Claude Test Problem" joins "999 Claude Test Problem"');
+  const lg3 = J1(await call(tA.access_token, 'log_leetcode_try', { name: '5 claude test problem', difficulty: 'medium', minutes: 9, outcome: 'solved' }));
+  ok(!lg3.matched, 'a different number stays a different problem');
+  for (const x of [lg2, lg3]) await call(tA.access_token, 'delete_leetcode_try', { id: x.id });
   ok(J1(await call(tA.access_token, 'delete_leetcode_try', { id: lg.id })).deleted === true && (await counter()) === before, 'delete_leetcode_try undoes it');
   for (const [name, path] of [['get_leetcode', 'leetcode'], ['get_job_applications', 'jobs'], ['get_progress', 'progress']]) {
     const r = await call(tA.access_token, name), d = JSON.parse(r.content[0].text);

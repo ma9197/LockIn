@@ -84,11 +84,15 @@ const TOOLS = [
     { id: id('Task id from get_tasks.') },
     { write: true, destroys: true, idempotent: true, required: ['id'], req: a => ({ method: 'DELETE', path: '/api/task/' + a.id }) }),
   tool(null, 'log_leetcode_try', 'Log a LeetCode try',
-    'Records one attempt at a LeetCode problem, like "Log an attempt" on the LeetCode page. It adds 1 to that day\'s LeetCode counter whatever the outcome. A name that matches an earlier problem in any casing joins that problem (matched = true, tries = attempts so far); a new name starts a new problem. outcome: solved = clean solve, slow = solved but too slow (stays in the come-back list), unfinished = did not finish. No grind time is added.',
+    'Records one attempt at a LeetCode problem, like "Log an attempt" on the LeetCode page. It adds 1 to that day\'s LeetCode counter whatever the outcome. A name that matches an earlier problem in any casing, with or without its LeetCode number in front ("Two Sum" = "1 Two Sum"), joins that problem under its stored spelling (matched = true, tries = attempts so far); a new name starts a new problem. outcome: solved = clean solve, slow = solved but too slow (stays in the come-back list), unfinished = did not finish. No grind time is added.',
     { name: { type: 'string', maxLength: 120, description: 'Problem name as on LeetCode, e.g. "Coin Change".' }, difficulty: { type: 'string', enum: ['easy', 'medium', 'hard'] },
       minutes: { type: 'integer', minimum: 1, maximum: 600, description: 'Minutes this attempt took.' }, outcome: { type: 'string', enum: ['solved', 'slow', 'unfinished'] },
       date: day('Day of the attempt, YYYY-MM-DD, today or earlier. Default today.') },
     { write: true, required: ['name', 'difficulty', 'minutes', 'outcome'], req: a => ({ method: 'POST', path: '/api/lc', body: { ...pick(a, ['name', 'difficulty', 'minutes', 'date']), finished: OUTCOME[a.outcome], source: 'manual' } }) }),
+  tool(null, 'rename_problem', 'Rename a LeetCode problem',
+    'Renames a problem everywhere: every attempt keeps its id, date, minutes, outcome and source, and the problem note moves with it. from is matched case-insensitively on the trimmed name. If the new name already belongs to another problem the two are merged: the attempts join it, take its difficulty, and its note gets this one appended under a divider (merged = true). moved = attempts renamed.',
+    { from: { type: 'string', maxLength: 120, description: 'Current name, as in get_leetcode.' }, to: { type: 'string', maxLength: 120, description: 'New name, e.g. "1 Two Sum".' } },
+    { write: true, idempotent: true, required: ['from', 'to'], req: a => ({ method: 'POST', path: '/api/lc/rename', body: { from: a.from, to: a.to } }) }),
   tool(null, 'delete_leetcode_try', 'Delete a LeetCode try',
     'Removes one attempt (id from the rows of get_leetcode or from log_leetcode_try) and takes 1 off that day\'s LeetCode counter. To correct a try, delete it and log it again.',
     { id: id('Attempt id.') },
@@ -157,7 +161,7 @@ async function rpc(c, userStub, user, m) {
       protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
       capabilities: { tools: {} },
       serverInfo: { name: 'lockin', title: 'LockIn', version: '1.0.0' },
-      instructions: 'One user\'s LockIn: LeetCode practice, job applications, overall progress and the daily task list. Job applications and progress are read only. Tasks can be listed, added, edited, marked done and deleted; LeetCode tries can be logged and deleted. In the read results, stats are computed by the site itself, rows are the raw records, and guide explains the counting rules: use them instead of counting rows. Dates are YYYY-MM-DD in the user\'s own time zone; get_tasks returns today. Problem notes are never available.',
+      instructions: 'One user\'s LockIn: LeetCode practice, job applications, overall progress and the daily task list. Job applications and progress are read only. Tasks can be listed, added, edited, marked done and deleted; LeetCode tries can be logged and deleted, and problems renamed. In the read results, stats are computed by the site itself, rows are the raw records, and guide explains the counting rules: use them instead of counting rows. Dates are YYYY-MM-DD in the user\'s own time zone; get_tasks returns today. Problem notes are never available.',
     });
   }
   if (m.method === 'ping') return ok({});
