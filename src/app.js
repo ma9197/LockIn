@@ -100,6 +100,17 @@ app.use('/api/*', async (c, next) => {
     if (/^\/api\/read\/(leetcode|jobs|progress)$/.test(path) && c.req.method === 'GET') { c.set('viaRead', true); return next(); }
     return json(c, { error: 'this key is read-only and only reaches /api/read/*' }, 401);
   }
+  // the Claude connector: the read feeds, plus tasks and LeetCode tries. Nothing else.
+  if (role(c) === 'connector') {
+    c.set('cfg', await loadCfg(c.env.DB));
+    const m = c.req.method;
+    const allowed = (m === 'GET' && /^\/api\/(read\/(leetcode|jobs|progress)|tasks)$/.test(path))
+      || (m === 'POST' && (path === '/api/task' || path === '/api/lc'))
+      || (['PATCH', 'DELETE'].includes(m) && /^\/api\/task\/\d+$/.test(path))
+      || (m === 'DELETE' && /^\/api\/lc\/\d+$/.test(path));
+    if (allowed) { if (path.startsWith('/api/read/')) c.set('viaRead', true); return next(); }
+    return json(c, { error: 'the Claude connector cannot reach this' }, 401);
+  }
   // a friend's share cookie reaches this one read-only endpoint and nothing else
   if (path === '/api/share/progress' && c.req.method === 'GET') {
     const cfg = await loadCfg(c.env.DB);
@@ -403,6 +414,7 @@ app.post('/api/lc', async c => {
   name = cn.name;
   const matched = cn.matched;
   const date = /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') ? b.date : todayIn(c.env.TZ);
+  if (date > todayIn(c.env.TZ)) return json(c, { error: 'that date has not happened yet' }, 400);
   const r = await db.prepare('INSERT INTO lc_solves (date,difficulty,minutes,name,source,finished) VALUES (?,?,?,?,?,?)')
     .bind(date, diff, minutes, name, b.source === 'timer' ? 'timer' : 'manual', finished).run();
   // every logged problem counts for the day, finished or not: the hour was still spent
@@ -580,7 +592,7 @@ app.delete('/api/lc/:id', async c => {
     await db.prepare('DELETE FROM lc_solves WHERE id=?').bind(id).run();
     await bumpGoal(db, s.date, -1);
   }
-  return json(c, { ok: true });
+  return json(c, { ok: true, deleted: !!s });
 });
 
 // ---- jobs tracker ----
@@ -1823,15 +1835,27 @@ app.patch('/api/task/:id', async c => {
   const b = await c.req.json(), id = +c.req.param('id');
   const cur = await c.env.DB.prepare('SELECT * FROM tasks WHERE id=?').bind(id).first();
   if (!cur) return json(c, { error: 'no such task' }, 404);
-  await c.env.DB.prepare('UPDATE tasks SET title=?, detail=?, date=?, shiftable=? WHERE id=?')
+  if (b.status !== undefined && !['todo', 'done', 'hold'].includes(b.status)) return json(c, { error: 'status must be todo, done or hold' }, 400);
+  await c.env.DB.prepare('UPDATE tasks SET title=?, detail=?, date=?, shiftable=?, status=? WHERE id=?')
     .bind(b.title !== undefined ? String(b.title).trim().slice(0, 140) || cur.title : cur.title,
       b.detail !== undefined ? String(b.detail).trim().slice(0, 500) : cur.detail,
-      ymd(b.date) ? b.date : cur.date, b.pinned !== undefined ? (b.pinned ? 0 : 1) : cur.shiftable, id).run();
-  return json(c, { ok: true });
+      ymd(b.date) ? b.date : cur.date, b.pinned !== undefined ? (b.pinned ? 0 : 1) : cur.shiftable, b.status || cur.status, id).run();
+  return json(c, { ok: true, task: await c.env.DB.prepare('SELECT * FROM tasks WHERE id=?').bind(id).first() });
 });
 app.delete('/api/task/:id', async c => {
-  await c.env.DB.prepare('DELETE FROM tasks WHERE id=?').bind(+c.req.param('id')).run();
-  return json(c, { ok: true });
+  const r = await c.env.DB.prepare('DELETE FROM tasks WHERE id=?').bind(+c.req.param('id')).run();
+  return json(c, { ok: true, deleted: r.meta.changes > 0 });
+});
+// tasks for one day or a range of up to 62 days (the Claude connector reads them here)
+app.get('/api/tasks', async c => {
+  const q = k => c.req.query(k), today = todayIn(c.env.TZ);
+  const from = ymd(q('from')) ? q('from') : ymd(q('date')) ? q('date') : today;
+  const to = ymd(q('to')) ? q('to') : from;
+  if (to < from) return json(c, { error: 'to is before from' }, 400);
+  if ((Date.parse(to) - Date.parse(from)) / 864e5 > 61) return json(c, { error: 'at most 62 days at once' }, 400);
+  const rows = (await c.env.DB.prepare('SELECT id, date, track, title, detail, status, shiftable FROM tasks WHERE date BETWEEN ? AND ? ORDER BY date, shiftable DESC, sort')
+    .bind(from, to).all()).results;
+  return json(c, { today, from, to, tasks: rows.map(({ shiftable, ...t }) => ({ ...t, pinned: !shiftable })) });
 });
 
 // ---- ICS feed ----

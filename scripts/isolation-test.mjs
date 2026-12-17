@@ -182,7 +182,32 @@ ok((await req('/api/overlay/state', { headers: bearer(pairR.token) })).status ==
   ok(init.result.protocolVersion === '2025-06-18' && !!init.result.capabilities.tools, 'initialize');
   ok((await mcp(tA.access_token, { jsonrpc: '2.0', method: 'notifications/initialized' })).status === 202, 'notification -> 202');
   const tools = (await (await mcp(tA.access_token, { jsonrpc: '2.0', id: 2, method: 'tools/list' })).json()).result.tools;
-  ok(tools.length === 3 && tools.every(t => t.annotations.readOnlyHint && t.title), 'three read-only tools', tools.map(t => t.name).join(' '));
+  const ro = tools.filter(t => t.annotations.readOnlyHint).map(t => t.name).sort().join(' ');
+  ok(tools.length === 9 && tools.every(t => t.title) && ro === 'get_job_applications get_leetcode get_progress get_tasks', 'nine tools, four read-only', ro);
+  ok(tools.filter(t => t.annotations.destructiveHint).map(t => t.name).sort().join(' ') === 'delete_leetcode_try delete_task', 'deletes are marked destructive');
+  const J1 = r => JSON.parse(r.content[0].text);
+  // tasks: add, list, edit, complete, delete
+  const added = J1(await call(tA.access_token, 'add_task', { title: 'Claude task', detail: 'from chat', track: 'sql' }));
+  const listed = J1(await call(tA.access_token, 'get_tasks', {}));
+  ok(listed.tasks.some(t => t.id === added.id && t.title === 'Claude task' && t.pinned === false), 'add_task then get_tasks shows it');
+  const fut = new Date(Date.now() + 3 * 864e5).toISOString().slice(0, 10);
+  const upd = J1(await call(tA.access_token, 'update_task', { id: added.id, status: 'done', date: fut, pinned: true }));
+  ok(upd.task.status === 'done' && upd.task.date === fut && upd.task.shiftable === 0, 'update_task: done, moved, pinned');
+  ok(J1(await call(tA.access_token, 'get_tasks', { from: listed.today, to: fut })).tasks.some(t => t.id === added.id && t.date === fut), 'get_tasks over a range');
+  ok((await call(tA.access_token, 'update_task', { id: added.id, status: 'nope' })).isError, 'bad status refused');
+  ok((await call(tB.access_token, 'update_task', { id: added.id, title: 'hijack' })).isError, 'B cannot edit A task by id');
+  ok(J1(await call(tB.access_token, 'delete_task', { id: added.id })).deleted === false, 'B cannot delete A task by id');
+  ok(J1(await call(tA.access_token, 'delete_task', { id: added.id })).deleted === true, 'delete_task');
+  ok(!J1(await call(tA.access_token, 'get_tasks', { from: listed.today, to: fut })).tasks.some(t => t.id === added.id), 'deleted task is gone');
+  // LeetCode tries: log moves the counter, delete moves it back
+  const counter = async () => J1(await call(tA.access_token, 'get_leetcode', {})).total;
+  const before = await counter();
+  const lg = J1(await call(tA.access_token, 'log_leetcode_try', { name: 'claude test problem', difficulty: 'medium', minutes: 25, outcome: 'slow' }));
+  ok(lg.ok && lg.finished === 2 && (await counter()) === before + 1, 'log_leetcode_try adds an attempt', 'tries ' + lg.tries);
+  ok((await call(tA.access_token, 'log_leetcode_try', { name: 'x', difficulty: 'easy', minutes: 5, outcome: 'solved', date: '2999-01-01' })).isError, 'future try refused');
+  ok((await call(tA.access_token, 'log_leetcode_try', { name: 'x', difficulty: 'easy', minutes: 5 })).isError, 'outcome is required');
+  ok(J1(await call(tB.access_token, 'delete_leetcode_try', { id: lg.id })).deleted === false, 'B cannot delete A try');
+  ok(J1(await call(tA.access_token, 'delete_leetcode_try', { id: lg.id })).deleted === true && (await counter()) === before, 'delete_leetcode_try undoes it');
   for (const [name, path] of [['get_leetcode', 'leetcode'], ['get_job_applications', 'jobs'], ['get_progress', 'progress']]) {
     const r = await call(tA.access_token, name), d = JSON.parse(r.content[0].text);
     const feed = await (await req('/api/read/' + path, { headers: bearer(A.readKey) })).json();
@@ -194,7 +219,7 @@ ok((await req('/api/overlay/state', { headers: bearer(pairR.token) })).status ==
   ok(!jA.some(x => jB.includes(x)), 'connector rows do not overlap between A and B', jA.length + ' vs ' + jB.length);
   ok((await call(tA.access_token, 'get_job_applications', { limit: 'abc' })).isError && (await call(tA.access_token, 'get_leetcode', { key: 'x' })).isError, 'bad arguments come back as tool errors');
   ok(JSON.parse((await call(tA.access_token, 'get_job_applications', { q: 'no-such-company-xyz' })).content[0].text).total === 0, 'job filters reach the feed');
-  for (const p of ['/api/jobs', '/api/day', '/api/read/jobs']) await refused(req(p, { headers: bearer(tA.access_token) }), 'connector token on ' + p + ' -> 401', 401);
+  for (const p of ['/api/jobs', '/api/day', '/api/read/jobs', '/api/tasks']) await refused(req(p, { headers: bearer(tA.access_token) }), 'connector token on ' + p + ' -> 401', 401);
 
   const refresh = t => req('/oauth/token', form({ grant_type: 'refresh_token', client_id: client.client_id, refresh_token: t }));
   const t2 = await (await refresh(tA.refresh_token)).json();

@@ -1,9 +1,10 @@
 // The Claude connector: a remote MCP server at /mcp plus the small OAuth server it needs.
+// It reads the three feeds, manages the task list and logs LeetCode tries; nothing else.
 //
 // Claude never holds an API key. The user signs in here, presses Allow, and Claude gets a
 // short-lived token that only /mcp accepts. A tool call is then forwarded to that user's Durable
-// Object with the role "read", the same role the read key gets, so it reaches the three
-// GET /api/read/* feeds and nothing else.
+// Object with the role "connector", whose allow-list in app.js is the read feeds, GET /api/tasks,
+// task add / edit / delete and LeetCode try log / delete.
 //
 // Stateless Streamable HTTP: every POST is one JSON-RPC message and gets one JSON answer.
 
@@ -14,7 +15,7 @@ import { randomHex, sessionUser, sameOrigin } from './auth.js';
 // Clients are public (no secret) and may only return to Claude, so registration has nothing to
 // remember: every client gets the same id, which RFC 7591 allows. PKCE is what protects a code.
 const CLIENT_ID = 'lockin-connector';
-const SCOPE = 'read';
+const SCOPE = 'read write';
 const CLAUDE_CALLBACKS = new Set(['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback']);
 const redirectAllowed = uri => {
   if (CLAUDE_CALLBACKS.has(uri)) return true;
@@ -33,15 +34,21 @@ const origin = c => new URL(c.req.url).origin;
 const noStore = { 'Cache-Control': 'no-store' };
 
 // ---------- tools ----------
+// A feed tool reads GET /api/read/<feed>; every other tool says which request to make.
 const since = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Only rows on or after this date, YYYY-MM-DD. Narrows total too.' };
 const paging = {
   limit: { type: 'integer', minimum: 1, maximum: 200, default: 100, description: 'Newest rows to return. Never changes total or stats.' },
   offset: { type: 'integer', minimum: 0, default: 0, description: 'Rows to skip. Use nextOffset from the previous page. Later pages carry rows only, without guide and stats.' },
 };
-const tool = (feed, name, title, description, properties) => ({
-  feed, name, title, description, inputSchema: { type: 'object', properties, additionalProperties: false },
-  annotations: { title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+const tool = (feed, name, title, description, properties, extra = {}) => ({
+  feed, name, title, description, inputSchema: { type: 'object', properties, additionalProperties: false, ...(extra.required ? { required: extra.required } : {}) },
+  annotations: { title, readOnlyHint: !extra.write, destructiveHint: !!extra.destroys, idempotentHint: !extra.write || !!extra.idempotent, openWorldHint: false },
+  ...(extra.req ? { req: extra.req } : {}),
 });
+const day = d => ({ type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: d });
+const id = d => ({ type: 'integer', minimum: 1, description: d });
+const OUTCOME = { solved: 1, slow: 2, unfinished: 0 };
+const pick = (a, keys) => Object.fromEntries(keys.filter(k => a[k] !== undefined).map(k => [k, a[k]]));
 const TOOLS = [
   tool('leetcode', 'get_leetcode', 'LeetCode practice log',
     'LeetCode practice from LockIn: every timed attempt, one summary per problem (tries, minutes, newest outcome), solved totals, average solve times, pace against the plan and the streak. The guide in the result defines each field and how problems are counted.',
@@ -56,6 +63,36 @@ const TOOLS = [
   tool('progress', 'get_progress', 'Overall progress',
     'Overall LockIn progress: grind hours, streak, pace against the plan, the end-of-plan forecast, weekday patterns, time per category, records and off days. The same numbers the Progress tab shows.',
     { since }),
+
+  tool(null, 'get_tasks', 'Tasks for a day',
+    'The task list for one day (default today) or a range of up to 62 days. Each task has id, date, title, detail, status (todo, done, hold = parked in the backlog), track (a topic label: course, sql, mock, behavioral, sysdesign, other or a custom one) and pinned (true = stays on its date; false = moves forward when unfinished tasks are shifted to the next day).',
+    { date: day('One day, YYYY-MM-DD. Default today in the user\'s zone.'), from: day('Start of a range, YYYY-MM-DD.'), to: day('End of a range, YYYY-MM-DD, at most 61 days after from.') },
+    { req: a => ({ method: 'GET', path: '/api/tasks', query: pick(a, ['date', 'from', 'to']) }) }),
+  tool(null, 'add_task', 'Add a task',
+    'Adds a task to a day\'s list (default today). Returns the new task id.',
+    { title: { type: 'string', maxLength: 140 }, date: day('YYYY-MM-DD. Default today.'), detail: { type: 'string', maxLength: 500, description: 'Optional longer note shown under the title.' },
+      track: { type: 'string', maxLength: 20, description: 'Topic label, e.g. course, sql, mock, behavioral, sysdesign, other (default).' },
+      pinned: { type: 'boolean', description: 'true = stays on this date. Default false: moves forward when unfinished.' } },
+    { write: true, required: ['title'], req: a => ({ method: 'POST', path: '/api/task', body: pick(a, ['title', 'date', 'detail', 'track', 'pinned']) }) }),
+  tool(null, 'update_task', 'Edit a task',
+    'Changes a task: title, detail, date (moves it to another day), pinned, or status (todo, done, hold). Fields left out stay as they are. Returns the task as saved.',
+    { id: id('Task id from get_tasks.'), title: { type: 'string', maxLength: 140 }, detail: { type: 'string', maxLength: 500 }, date: day('Move to this day, YYYY-MM-DD.'),
+      pinned: { type: 'boolean' }, status: { type: 'string', enum: ['todo', 'done', 'hold'] } },
+    { write: true, idempotent: true, required: ['id'], req: a => ({ method: 'PATCH', path: '/api/task/' + a.id, body: pick(a, ['title', 'detail', 'date', 'pinned', 'status']) }) }),
+  tool(null, 'delete_task', 'Delete a task',
+    'Removes a task for good. There is no undo.',
+    { id: id('Task id from get_tasks.') },
+    { write: true, destroys: true, idempotent: true, required: ['id'], req: a => ({ method: 'DELETE', path: '/api/task/' + a.id }) }),
+  tool(null, 'log_leetcode_try', 'Log a LeetCode try',
+    'Records one attempt at a LeetCode problem, like "Log an attempt" on the LeetCode page. It adds 1 to that day\'s LeetCode counter whatever the outcome. A name that matches an earlier problem in any casing joins that problem (matched = true, tries = attempts so far); a new name starts a new problem. outcome: solved = clean solve, slow = solved but too slow (stays in the come-back list), unfinished = did not finish. No grind time is added.',
+    { name: { type: 'string', maxLength: 120, description: 'Problem name as on LeetCode, e.g. "Coin Change".' }, difficulty: { type: 'string', enum: ['easy', 'medium', 'hard'] },
+      minutes: { type: 'integer', minimum: 1, maximum: 600, description: 'Minutes this attempt took.' }, outcome: { type: 'string', enum: ['solved', 'slow', 'unfinished'] },
+      date: day('Day of the attempt, YYYY-MM-DD, today or earlier. Default today.') },
+    { write: true, required: ['name', 'difficulty', 'minutes', 'outcome'], req: a => ({ method: 'POST', path: '/api/lc', body: { ...pick(a, ['name', 'difficulty', 'minutes', 'date']), finished: OUTCOME[a.outcome], source: 'manual' } }) }),
+  tool(null, 'delete_leetcode_try', 'Delete a LeetCode try',
+    'Removes one attempt (id from the rows of get_leetcode or from log_leetcode_try) and takes 1 off that day\'s LeetCode counter. To correct a try, delete it and log it again.',
+    { id: id('Attempt id.') },
+    { write: true, destroys: true, idempotent: true, required: ['id'], req: a => ({ method: 'DELETE', path: '/api/lc/' + a.id }) }),
 ];
 
 // claude.ai cuts a tool result at about 150,000 characters, so a bigger one is shortened here, where
@@ -80,19 +117,24 @@ async function callTool(c, userStub, user, params) {
   if (!t) return null;
   const fail = text => ({ content: [{ type: 'text', text }], isError: true });
   const args = { ...(params.arguments || {}) };
-  const url = new URL('/api/read/' + t.feed, c.req.url);
-  url.search = '';
+  for (const k of Object.keys(args)) if (!t.inputSchema.properties[k]) return fail('unknown argument: ' + k);
+  for (const k of t.inputSchema.required || []) if (args[k] === undefined || args[k] === null || args[k] === '') return fail(k + ' is required');
+  if (args.id !== undefined && !(Number.isInteger(args.id) && args.id > 0)) return fail('id must be a whole number');
+  if (args.outcome !== undefined && !(args.outcome in OUTCOME)) return fail('outcome must be solved, slow or unfinished');
   if (t.inputSchema.properties.limit) args.limit = Math.min(200, args.limit ?? 100);
-  for (const [k, v] of Object.entries(args)) {
-    if (!t.inputSchema.properties[k]) return fail('unknown argument: ' + k);
-    if (v !== null && v !== undefined && v !== '') url.searchParams.set(k, String(v));
-  }
-  const ctx = { role: 'read', userId: user.id, handle: user.handle || '', displayName: user.display_name || '', base: '' };
-  const r = await userStub(c.env, user.id).fetch(new Request(url.toString(), { headers: { 'X-LockIn-Ctx': JSON.stringify(ctx) } }));
+  const rq = t.req ? t.req(args) : { method: 'GET', path: '/api/read/' + t.feed, query: args };
+  const url = new URL(rq.path, c.req.url);
+  url.search = '';
+  for (const [k, v] of Object.entries(rq.query || {})) if (v !== null && v !== undefined && v !== '') url.searchParams.set(k, String(v));
+  const ctx = { role: 'connector', userId: user.id, handle: user.handle || '', displayName: user.display_name || '', base: '' };
+  const r = await userStub(c.env, user.id).fetch(new Request(url.toString(), { method: rq.method,
+    headers: { 'X-LockIn-Ctx': JSON.stringify(ctx), 'Content-Type': 'application/json' }, body: rq.body ? JSON.stringify(rq.body) : undefined }));
   const p = await r.json().catch(() => null);
   if (!r.ok || !p) return fail((p && p.error) || 'LockIn could not answer, try again');
-  // how to pass a key in a URL is no use here
+  if (!t.feed) return { content: [{ type: 'text', text: JSON.stringify(p) }] };
+  // how to pass a key in a URL is no use here, and the "no write endpoint" lines are about the read key
   delete p.guide.params;
+  p.guide.notIncluded = (p.guide.notIncluded || []).filter(n => !/write endpoint/.test(n));
   if (p.rows) {
     const next = p.meta.params.offset + p.rows.length;
     p.nextOffset = next < p.total ? next : null;
@@ -115,11 +157,11 @@ async function rpc(c, userStub, user, m) {
       protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
       capabilities: { tools: {} },
       serverInfo: { name: 'lockin', title: 'LockIn', version: '1.0.0' },
-      instructions: 'Read-only view of one user\'s LockIn data: LeetCode practice, job applications and overall progress. stats are computed by the site itself, rows are the raw records, and guide explains the counting rules.',
+      instructions: 'One user\'s LockIn: LeetCode practice, job applications, overall progress and the daily task list. Job applications and progress are read only. Tasks can be listed, added, edited, marked done and deleted; LeetCode tries can be logged and deleted. In the read results, stats are computed by the site itself, rows are the raw records, and guide explains the counting rules: use them instead of counting rows. Dates are YYYY-MM-DD in the user\'s own time zone; get_tasks returns today. Problem notes are never available.',
     });
   }
   if (m.method === 'ping') return ok({});
-  if (m.method === 'tools/list') return ok({ tools: TOOLS.map(({ feed, ...t }) => t) });
+  if (m.method === 'tools/list') return ok({ tools: TOOLS.map(({ feed, req, ...t }) => t) });
   if (m.method === 'tools/call') {
     const r = await callTool(c, userStub, user, m.params);
     return r ? ok(r) : bad(-32602, 'unknown tool');
@@ -131,7 +173,7 @@ async function rpc(c, userStub, user, m) {
 export function mountMcp(app, userStub) {
   // --- discovery (RFC 9728, RFC 8414) ---
   const resourceMeta = c => c.json({
-    resource: origin(c) + '/mcp', authorization_servers: [origin(c)], scopes_supported: [SCOPE],
+    resource: origin(c) + '/mcp', authorization_servers: [origin(c)], scopes_supported: SCOPE.split(' '),
     bearer_methods_supported: ['header'], resource_name: 'LockIn',
   });
   app.get('/.well-known/oauth-protected-resource', resourceMeta);
@@ -143,7 +185,7 @@ export function mountMcp(app, userStub) {
     registration_endpoint: origin(c) + '/oauth/register',
     response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
     code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'],
-    scopes_supported: [SCOPE], authorization_response_iss_parameter_supported: true,
+    scopes_supported: SCOPE.split(' '), authorization_response_iss_parameter_supported: true,
   }));
 
   // --- client registration (RFC 7591) ---

@@ -64,7 +64,8 @@ export const consentPage = (q, email, host) => wrap('LockIn · Connect Claude', 
 <form class="card" method="post" action="/oauth/authorize">
   <h1>Connect Claude?</h1>
   <p class="lead">Claude will be able to <b>read</b> your LeetCode log, your job applications and your progress.</p>
-  <p class="lead">It cannot add, change or delete anything, and it never sees your problem notes.</p>
+  <p class="lead" style="margin-top:8px">It will also be able to <b>add, edit, complete and delete your tasks</b>, and <b>log or delete LeetCode tries</b>.</p>
+  <p class="lead" style="margin-top:8px">It cannot change jobs, settings or anything else, and it never sees your problem notes.</p>
   <p class="hint">Signed in as <b>${escAttr(email)}</b>. You go back to <b>${escAttr(host)}</b>${host === 'claude.ai' || host === 'claude.com' ? '' : ' (Claude Code on this computer)'}. Disconnect any time in Settings, Integrations.</p>
   ${Object.entries(q).map(([k, v]) => `<input type="hidden" name="${k}" value="${escAttr(v)}">`).join('')}
   <button class="pri" name="decision" value="allow">Allow</button>

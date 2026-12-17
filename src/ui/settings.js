@@ -262,7 +262,7 @@ ${sec('api', 'Agent API · job tracker', 'An AI agent (or any script) gets full 
   <div class="fg"><label class="fld" for="agentSnip">Instruction for your agent (paste into its CLAUDE.md)</label><textarea id="agentSnip" class="snip" readonly rows="14"></textarea></div>
   <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button class="sm" onclick="navigator.clipboard.writeText($('agentSnip').value);toast('Snippet copied')">Copy snippet</button><span class="grow"></span><button class="rose sm" onclick="regenKey()">Regenerate key</button></div>
 </div>`)}
-${sec('connector', 'Claude connector', 'Lets Claude read your LeetCode log, your job applications and your progress in any chat. <b>Read only</b>, and there is no key to copy: you sign in here once and press Allow.', `
+${sec('connector', 'Claude connector', 'Lets Claude read your LeetCode log, job applications and progress in any chat, and manage your task list and log LeetCode tries for you. It cannot touch jobs, settings or notes. There is no key to copy: you sign in here once and press Allow.', `
 <div class="card">
   ${kv('mcpUrl', 'Server address')}
   <div class="hint">In Claude, add a custom connector, paste this address and choose <b>Automatic registration</b> if it asks for an OAuth client.</div>

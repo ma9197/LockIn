@@ -22,7 +22,8 @@ Hosted at **[cslockin.com](https://cslockin.com)**. Sign up, answer the setup wi
 - **Read-only API** for Claude or any assistant, with a built-in field guide so the model reads
   the numbers the way the app counts them.
 - **Claude connector**: a remote MCP server at `/mcp`. Add the address in Claude as a custom connector,
-  sign in, press Allow, and Claude can read (never change) your LeetCode log, jobs and progress.
+  sign in, press Allow, and Claude can read your LeetCode log, jobs and progress, manage your task
+  list and log LeetCode tries. It cannot change jobs, settings or notes.
 - **Your data is yours**: export everything as JSON any time, import it back, delete the account
   and it is gone.
 
